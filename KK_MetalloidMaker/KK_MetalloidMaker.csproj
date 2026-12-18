@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>KK_MetalloidMaker</AssemblyName>
+    <RootNamespace>KK_MetalloidMaker</RootNamespace>
+    <Version>2.0.0</Version>
+    <Description>BepInEx plugin for Koikatsu / Koikatsu Party to create Metalloid characters (TMSR / Metal Sun style) in Character Maker and CharaStudio.</Description>
+    <LangVersion>3</LangVersion>
+    <OutputPath>dist\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="IllusionLibs.BepInEx" Version="5.4.22" PrivateAssets="all" />
+    <PackageReference Include="IllusionLibs.BepInEx.Harmony" Version="2.9.0" PrivateAssets="all" />
+    <PackageReference Include="IllusionLibs.Koikatu.Assembly-CSharp" Version="2019.4.27.4" PrivateAssets="all" />
+    <PackageReference Include="IllusionLibs.Koikatu.Assembly-CSharp-firstpass" Version="2019.4.27.4" PrivateAssets="all" />
+    <PackageReference Include="IllusionLibs.Koikatu.UnityEngine" Version="5.6.2.4" PrivateAssets="all" />
+    <PackageReference Include="IllusionLibs.Koikatu.UnityEngine.UI" Version="5.6.2.4" PrivateAssets="all" />
+    <PackageReference Include="IllusionModdingAPI.KKAPI" Version="1.49.0" PrivateAssets="all" />
+    <PackageReference Include="ExtensibleSaveFormat.Koikatu" Version="21.2.0" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>
