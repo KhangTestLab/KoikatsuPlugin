@@ -75,6 +75,7 @@ namespace KK_MetalloidMaker
 
         // Glowing Metalloid Eyes (sampled aqua-cyan #0FF2E8)
         public bool GlowingEyes = true;
+        public bool UseOriginalEyeColor = false;
         public MetalloidEyeStyle EyeStyle = MetalloidEyeStyle.GlowingCyberRing;
         public Color EyeGlowColor = new Color(0.06f, 0.95f, 0.91f, 1f); // #0FF2E8 Aqua-Cyan
         public float EyeGlowIntensity = 2.00f;
@@ -84,6 +85,24 @@ namespace KK_MetalloidMaker
         public bool GlowingChestRings = true;
         public float ChestRingScale = 1.0f;
         public float ChestRingOffsetZ = 0.0f;
+
+        // Gradual / Progressive Transformation (Dual-Shell Liquid Chrome)
+        public float TransformProgress = 1.0f;
+        public MetalloidTransitionDirection TransitionDirection = MetalloidTransitionDirection.OrganicPatches;
+        public float TransitionEdgeSoftness = 0.14f;
+        public bool TransitionSoftFade = true;
+        public bool DissolveClothesDuringTF = false;
+        public bool GlowingTransitionEdge = false;
+        public float TransformPlaySpeed = 0.18f;
+
+        public static readonly string[] TransitionDirectionNames = new string[]
+        {
+            "Organic Patches (Spreading)",
+            "Asymmetric (107933077 Style)",
+            "Bottom-Up (Feet -> Head)",
+            "Top-Down (Head -> Feet)",
+            "Core-Outward (Chest -> Out)"
+        };
 
         public static readonly string[] PresetNames = new string[]
         {
@@ -222,6 +241,7 @@ namespace KK_MetalloidMaker
         public void ApplyStageFullMetalloid()
         {
             Enabled = true;
+            TransformProgress = 1.0f;
             ApplyToFace = true;
             ApplyToBody = true;
             ApplyToHair = true;
@@ -233,17 +253,22 @@ namespace KK_MetalloidMaker
         public void ApplyStageBodyOnlyMidTF()
         {
             Enabled = true;
-            ApplyToFace = false;
+            TransformProgress = 0.50f;
+            TransitionDirection = MetalloidTransitionDirection.OrganicPatches;
+            TransitionSoftFade = true;
+            ApplyToFace = true;
             ApplyToBody = true;
-            ApplyToHair = false;
-            ApplyToBrowsLashes = false;
-            GlowingEyes = false;
+            ApplyToHair = true;
+            ApplyToBrowsLashes = true;
+            GlowingEyes = true;
             GlowingChestRings = true;
         }
 
         public void ApplyStageGlowingEyesOnly()
         {
             Enabled = true;
+            TransformProgress = 1.0f;
+            DissolveClothesDuringTF = false;
             ApplyToFace = false;
             ApplyToBody = false;
             ApplyToHair = false;
@@ -259,6 +284,7 @@ namespace KK_MetalloidMaker
             Enabled = false;
             ShaderMode = MetalloidShaderMode.UnityStandardPBR;
             ApplyPreset(MetalloidPreset.Cobalt);
+            UseOriginalEyeColor = false;
             ApplyToFace = true;
             ApplyToBody = true;
             ApplyToHair = true;
@@ -274,6 +300,13 @@ namespace KK_MetalloidMaker
             OutlineColor = new Color(0.03f, 0.05f, 0.06f, 1f);
             ChestRingScale = 1.0f;
             ChestRingOffsetZ = 0.0f;
+            TransformProgress = 1.0f;
+            TransitionDirection = MetalloidTransitionDirection.OrganicPatches;
+            TransitionEdgeSoftness = 0.14f;
+            TransitionSoftFade = true;
+            DissolveClothesDuringTF = false;
+            GlowingTransitionEdge = false;
+            TransformPlaySpeed = 0.18f;
         }
 
         public MetalloidData Clone()
@@ -319,6 +352,7 @@ namespace KK_MetalloidMaker
             d["AccentEmission"] = AccentEmission;
 
             d["GlowingEyes"] = GlowingEyes;
+            d["OrigEyeCol"] = UseOriginalEyeColor;
             d["EyeStyle"] = (int)EyeStyle;
             SaveColor(d, "EyeCol", EyeGlowColor);
             d["EyeIntensity"] = EyeGlowIntensity;
@@ -327,6 +361,14 @@ namespace KK_MetalloidMaker
             d["ChestRings"] = GlowingChestRings;
             d["RingScale"] = ChestRingScale;
             d["RingOffsetZ"] = ChestRingOffsetZ;
+
+            d["TFProgress"] = TransformProgress;
+            d["TFDir"] = (int)TransitionDirection;
+            d["TFSoft"] = TransitionEdgeSoftness;
+            d["TFSoftFade"] = TransitionSoftFade;
+            d["TFDissolve"] = DissolveClothesDuringTF;
+            d["TFGlowEdge"] = GlowingTransitionEdge;
+            d["TFSpeed"] = TransformPlaySpeed;
 
             return pd;
         }
@@ -376,6 +418,7 @@ namespace KK_MetalloidMaker
             data.AccentEmission = ReadFloat(d, "AccentEmission", data.AccentEmission);
 
             data.GlowingEyes = ReadBool(d, "GlowingEyes", true);
+            data.UseOriginalEyeColor = ReadBool(d, "OrigEyeCol", false);
             if (d.ContainsKey("EyeStyle"))
             {
                 int es = ReadInt(d, "EyeStyle", (int)MetalloidEyeStyle.GlowingCyberRing);
@@ -396,6 +439,17 @@ namespace KK_MetalloidMaker
             data.GlowingChestRings = ReadBool(d, "ChestRings", true);
             data.ChestRingScale = ReadFloat(d, "RingScale", 1.0f);
             data.ChestRingOffsetZ = ReadFloat(d, "RingOffsetZ", 0.0f);
+
+            data.TransformProgress = Mathf.Clamp01(ReadFloat(d, "TFProgress", 1.0f));
+            int dirVal = ReadInt(d, "TFDir", (int)MetalloidTransitionDirection.OrganicPatches);
+            data.TransitionDirection = (dirVal >= 0 && dirVal < TransitionDirectionNames.Length)
+                ? (MetalloidTransitionDirection)dirVal
+                : MetalloidTransitionDirection.OrganicPatches;
+            data.TransitionEdgeSoftness = Mathf.Clamp(ReadFloat(d, "TFSoft", 0.14f), 0.02f, 0.35f);
+            data.TransitionSoftFade = ReadBool(d, "TFSoftFade", true);
+            data.DissolveClothesDuringTF = ReadBool(d, "TFDissolve", false);
+            data.GlowingTransitionEdge = ReadBool(d, "TFGlowEdge", false);
+            data.TransformPlaySpeed = Mathf.Clamp(ReadFloat(d, "TFSpeed", 0.18f), 0.05f, 1.0f);
 
             return data;
         }

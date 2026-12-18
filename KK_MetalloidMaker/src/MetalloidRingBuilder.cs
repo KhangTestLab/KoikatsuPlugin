@@ -20,17 +20,17 @@ namespace KK_MetalloidMaker
         private GameObject _rightRing;
         private Material _ringMat;
 
-        public void UpdateRings(ChaControl chaControl, MetalloidData data)
+        public void UpdateRings(ChaControl chaControl, MetalloidData data, bool showLeft, bool showRight)
         {
-            if (chaControl == null || data == null || !data.Enabled || !data.GlowingChestRings)
+            if (chaControl == null || data == null || !data.Enabled || !data.GlowingChestRings || (!showLeft && !showRight))
             {
                 DestroyRings();
                 return;
             }
 
             // Skip male characters if bones don't exist
-            Transform leftBone = FindAnchorBone(chaControl, true);
-            Transform rightBone = FindAnchorBone(chaControl, false);
+            Transform leftBone = showLeft ? FindAnchorBone(chaControl, true) : null;
+            Transform rightBone = showRight ? FindAnchorBone(chaControl, false) : null;
 
             if (leftBone == null && rightBone == null)
             {
@@ -46,11 +46,21 @@ namespace KK_MetalloidMaker
                 _leftRing = EnsureRingObject(_leftRing, LeftRingName, leftBone);
                 ApplyRingTransform(_leftRing, data);
             }
+            else if (_leftRing != null)
+            {
+                UnityEngine.Object.Destroy(_leftRing);
+                _leftRing = null;
+            }
 
             if (rightBone != null)
             {
                 _rightRing = EnsureRingObject(_rightRing, RightRingName, rightBone);
                 ApplyRingTransform(_rightRing, data);
+            }
+            else if (_rightRing != null)
+            {
+                UnityEngine.Object.Destroy(_rightRing);
+                _rightRing = null;
             }
         }
 

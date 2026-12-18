@@ -28,6 +28,7 @@ namespace KK_MetalloidMaker
         private static MakerColor _outlineColor;
 
         private static MakerToggle _glowingEyesToggle;
+        private static MakerToggle _useOrigEyeColorToggle;
         private static MakerDropdown _eyeStyleDropdown;
         private static MakerColor _eyeGlowColor;
         private static MakerSlider _eyeGlowIntensitySlider;
@@ -36,6 +37,14 @@ namespace KK_MetalloidMaker
         private static MakerToggle _chestRingsToggle;
         private static MakerSlider _chestRingScaleSlider;
         private static MakerSlider _chestRingOffsetZSlider;
+
+        private static MakerSlider _tfProgressSlider;
+        private static MakerDropdown _tfDirectionDropdown;
+        private static MakerSlider _tfSoftnessSlider;
+        private static MakerToggle _tfSoftFadeToggle;
+        private static MakerSlider _tfSpeedSlider;
+        private static MakerToggle _tfDissolveClothesToggle;
+        private static MakerToggle _tfGlowEdgeToggle;
 
         private static MakerToggle _faceToggle;
         private static MakerToggle _bodyToggle;
@@ -96,6 +105,20 @@ namespace KK_MetalloidMaker
 
         private static void BuildMakerUI(BaseUnityPlugin owner, RegisterSubCategoriesEvent e)
         {
+            // Guard against UniRx BehaviorSubject subscriptions firing synchronously while controls are still being created!
+            _isSyncing = true;
+            try
+            {
+                BuildMakerUIInternal(owner, e);
+            }
+            finally
+            {
+                _isSyncing = false;
+            }
+        }
+
+        private static void BuildMakerUIInternal(BaseUnityPlugin owner, RegisterSubCategoriesEvent e)
+        {
             // Place under Body -> Metalloid
             MakerCategory category = new MakerCategory(
                 MakerConstants.Body.All.CategoryName,
@@ -108,7 +131,7 @@ namespace KK_MetalloidMaker
 
             MetalloidData defaults = new MetalloidData();
 
-            e.AddControl(new MakerText("Metalloid Transformation v2.0 (Metal Sun / Liquid Chrome)", category, owner));
+            e.AddControl(new MakerText("Metalloid Transformation v2.3 (Real-Time Alpha Chrome Overlay)", category, owner));
 
             _enableToggle = e.AddControl(new MakerToggle(category, "Enable Metalloid", defaults.Enabled, owner));
             _enableToggle.ValueChanged.Subscribe(delegate(bool v)
@@ -167,25 +190,128 @@ namespace KK_MetalloidMaker
                 });
             });
 
+            // --- Gradual / Progressive Transformation (107933077 Style) ---
+            e.AddControl(new MakerSeparator(category, owner));
+            e.AddControl(new MakerText("Gradual Transformation (0% Human -> 100% Metalloid)", category, owner));
+
+            _tfProgressSlider = e.AddControl(new MakerSlider(category, "Transform Progress", 0f, 1f, defaults.TransformProgress, owner));
+            _tfProgressSlider.ValueChanged.Subscribe(delegate(float v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.StopTransition();
+                    c.Data.TransformProgress = v;
+                    if (v > 0.001f && !c.Data.Enabled)
+                    {
+                        c.Data.Enabled = true;
+                        SyncFromController(c);
+                    }
+                    c.ApplyNow();
+                });
+            });
+
+            MakerButton playTfBtn = e.AddControl(new MakerButton("Play / Pause Transformation (0% -> 100%)", category, owner));
+            playTfBtn.OnClick.AddListener(delegate
+            {
+                MetalloidCharaController ctrl = GetMakerController();
+                if (ctrl != null)
+                {
+                    ctrl.TogglePlayTransition();
+                    SyncFromController(ctrl);
+                }
+            });
+
+            MakerButton reverseTfBtn = e.AddControl(new MakerButton("Reverse Transformation (100% -> 0%)", category, owner));
+            reverseTfBtn.OnClick.AddListener(delegate
+            {
+                MetalloidCharaController ctrl = GetMakerController();
+                if (ctrl != null)
+                {
+                    ctrl.StartPlayTransition(true);
+                    SyncFromController(ctrl);
+                }
+            });
+
+            _tfDirectionDropdown = e.AddControl(new MakerDropdown("TF Direction", MetalloidData.TransitionDirectionNames, category, (int)defaults.TransitionDirection, owner));
+            _tfDirectionDropdown.ValueChanged.Subscribe(delegate(int idx)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.TransitionDirection = (MetalloidTransitionDirection)idx;
+                    c.ApplyNow();
+                });
+            });
+
+            _tfSpeedSlider = e.AddControl(new MakerSlider(category, "TF Play Speed", 0.05f, 1.0f, defaults.TransformPlaySpeed, owner));
+            _tfSpeedSlider.ValueChanged.Subscribe(delegate(float v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.TransformPlaySpeed = v;
+                });
+            });
+
+            _tfSoftnessSlider = e.AddControl(new MakerSlider(category, "TF Edge Softness", 0.02f, 0.35f, defaults.TransitionEdgeSoftness, owner));
+            _tfSoftnessSlider.ValueChanged.Subscribe(delegate(float v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.TransitionEdgeSoftness = v;
+                    c.ApplyNow();
+                });
+            });
+
+            _tfSoftFadeToggle = e.AddControl(new MakerToggle(category, "Soft Feathered Edge (Fade)", defaults.TransitionSoftFade, owner));
+            _tfSoftFadeToggle.ValueChanged.Subscribe(delegate(bool v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.TransitionSoftFade = v;
+                    c.ApplyNow();
+                });
+            });
+
+            _tfDissolveClothesToggle = e.AddControl(new MakerToggle(category, "Dissolve Clothes During TF (Jagged Patches)", defaults.DissolveClothesDuringTF, owner));
+            _tfDissolveClothesToggle.ValueChanged.Subscribe(delegate(bool v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.DissolveClothesDuringTF = v;
+                    c.ApplyNow();
+                });
+            });
+
+            _tfGlowEdgeToggle = e.AddControl(new MakerToggle(category, "Glowing Nano-Edge on Frontier", defaults.GlowingTransitionEdge, owner));
+            _tfGlowEdgeToggle.ValueChanged.Subscribe(delegate(bool v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.GlowingTransitionEdge = v;
+                    c.ApplyNow();
+                });
+            });
+
             // Quick Transformation Stages
-            MakerButton stageFullBtn = e.AddControl(new MakerButton("Stage: Full Metalloid", category, owner));
+            MakerButton stageFullBtn = e.AddControl(new MakerButton("Stage: Full Metalloid (100%)", category, owner));
             stageFullBtn.OnClick.AddListener(delegate
             {
                 MetalloidCharaController ctrl = GetMakerController();
                 if (ctrl != null)
                 {
+                    ctrl.StopTransition();
                     ctrl.Data.ApplyStageFullMetalloid();
                     SyncFromController(ctrl);
                     ctrl.ApplyNow();
                 }
             });
 
-            MakerButton stageMidBtn = e.AddControl(new MakerButton("Stage: Body Only (Mid-TF)", category, owner));
+            MakerButton stageMidBtn = e.AddControl(new MakerButton("Stage: Mid-TF (107933077 65%)", category, owner));
             stageMidBtn.OnClick.AddListener(delegate
             {
                 MetalloidCharaController ctrl = GetMakerController();
                 if (ctrl != null)
                 {
+                    ctrl.StopTransition();
                     ctrl.Data.ApplyStageBodyOnlyMidTF();
                     SyncFromController(ctrl);
                     ctrl.ApplyNow();
@@ -198,6 +324,7 @@ namespace KK_MetalloidMaker
                 MetalloidCharaController ctrl = GetMakerController();
                 if (ctrl != null)
                 {
+                    ctrl.StopTransition();
                     ctrl.Data.ApplyStageGlowingEyesOnly();
                     SyncFromController(ctrl);
                     ctrl.ApplyNow();
@@ -290,6 +417,16 @@ namespace KK_MetalloidMaker
                 ModifyAndApply(delegate(MetalloidCharaController c)
                 {
                     c.Data.GlowingEyes = v;
+                    c.ApplyNow();
+                });
+            });
+
+            _useOrigEyeColorToggle = e.AddControl(new MakerToggle(category, "Use Original Eye Color (Glow)", defaults.UseOriginalEyeColor, owner));
+            _useOrigEyeColorToggle.ValueChanged.Subscribe(delegate(bool v)
+            {
+                ModifyAndApply(delegate(MetalloidCharaController c)
+                {
+                    c.Data.UseOriginalEyeColor = v;
                     c.ApplyNow();
                 });
             });
@@ -485,6 +622,15 @@ namespace KK_MetalloidMaker
             finally { _isSyncing = prev; }
         }
 
+        public static void SyncProgressOnly(float progress)
+        {
+            if (_tfProgressSlider == null) return;
+            bool prev = _isSyncing;
+            _isSyncing = true;
+            try { _tfProgressSlider.SetValue(progress, false); }
+            finally { _isSyncing = prev; }
+        }
+
         public static void SyncFromController(MetalloidCharaController ctrl)
         {
             if (ctrl == null || _enableToggle == null)
@@ -494,42 +640,51 @@ namespace KK_MetalloidMaker
             _isSyncing = true;
             try
             {
-                _enableToggle.SetValue(d.Enabled, false);
-                _presetDropdown.SetValue((int)d.Preset, false);
-                _shaderModeDropdown.SetValue((int)d.ShaderMode, false);
-                _reflectionStyleDropdown.SetValue((int)d.ReflectionStyle, false);
-                _reflectionIntensitySlider.SetValue(d.ReflectionIntensity, false);
+                if (_enableToggle != null) _enableToggle.SetValue(d.Enabled, false);
+                if (_presetDropdown != null) _presetDropdown.SetValue((int)d.Preset, false);
+                if (_shaderModeDropdown != null) _shaderModeDropdown.SetValue((int)d.ShaderMode, false);
+                if (_reflectionStyleDropdown != null) _reflectionStyleDropdown.SetValue((int)d.ReflectionStyle, false);
+                if (_reflectionIntensitySlider != null) _reflectionIntensitySlider.SetValue(d.ReflectionIntensity, false);
 
-                _alloyColor.SetValue(d.AlloyColor, false);
-                _metallicSlider.SetValue(d.Metallic, false);
-                _smoothnessSlider.SetValue(d.Smoothness, false);
-                _ambientFillSlider.SetValue(d.AmbientFill, false);
-                _stripTexToggle.SetValue(d.StripOriginalTextures, false);
-                _preserveOutlineToggle.SetValue(d.PreserveOutline, false);
-                _outlineColor.SetValue(d.OutlineColor, false);
+                if (_tfProgressSlider != null) _tfProgressSlider.SetValue(d.TransformProgress, false);
+                if (_tfDirectionDropdown != null) _tfDirectionDropdown.SetValue((int)d.TransitionDirection, false);
+                if (_tfSpeedSlider != null) _tfSpeedSlider.SetValue(d.TransformPlaySpeed, false);
+                if (_tfSoftnessSlider != null) _tfSoftnessSlider.SetValue(d.TransitionEdgeSoftness, false);
+                if (_tfSoftFadeToggle != null) _tfSoftFadeToggle.SetValue(d.TransitionSoftFade, false);
+                if (_tfDissolveClothesToggle != null) _tfDissolveClothesToggle.SetValue(d.DissolveClothesDuringTF, false);
+                if (_tfGlowEdgeToggle != null) _tfGlowEdgeToggle.SetValue(d.GlowingTransitionEdge, false);
 
-                _glowingEyesToggle.SetValue(d.GlowingEyes, false);
-                _eyeStyleDropdown.SetValue((int)d.EyeStyle, false);
-                _eyeGlowColor.SetValue(d.EyeGlowColor, false);
-                _eyeGlowIntensitySlider.SetValue(d.EyeGlowIntensity, false);
-                _scleraDropdown.SetValue((int)d.EyeScleraMode, false);
+                if (_alloyColor != null) _alloyColor.SetValue(d.AlloyColor, false);
+                if (_metallicSlider != null) _metallicSlider.SetValue(d.Metallic, false);
+                if (_smoothnessSlider != null) _smoothnessSlider.SetValue(d.Smoothness, false);
+                if (_ambientFillSlider != null) _ambientFillSlider.SetValue(d.AmbientFill, false);
+                if (_stripTexToggle != null) _stripTexToggle.SetValue(d.StripOriginalTextures, false);
+                if (_preserveOutlineToggle != null) _preserveOutlineToggle.SetValue(d.PreserveOutline, false);
+                if (_outlineColor != null) _outlineColor.SetValue(d.OutlineColor, false);
 
-                _chestRingsToggle.SetValue(d.GlowingChestRings, false);
-                _chestRingScaleSlider.SetValue(d.ChestRingScale, false);
-                _chestRingOffsetZSlider.SetValue(d.ChestRingOffsetZ, false);
+                if (_glowingEyesToggle != null) _glowingEyesToggle.SetValue(d.GlowingEyes, false);
+                if (_useOrigEyeColorToggle != null) _useOrigEyeColorToggle.SetValue(d.UseOriginalEyeColor, false);
+                if (_eyeStyleDropdown != null) _eyeStyleDropdown.SetValue((int)d.EyeStyle, false);
+                if (_eyeGlowColor != null) _eyeGlowColor.SetValue(d.EyeGlowColor, false);
+                if (_eyeGlowIntensitySlider != null) _eyeGlowIntensitySlider.SetValue(d.EyeGlowIntensity, false);
+                if (_scleraDropdown != null) _scleraDropdown.SetValue((int)d.EyeScleraMode, false);
 
-                _faceToggle.SetValue(d.ApplyToFace, false);
-                _bodyToggle.SetValue(d.ApplyToBody, false);
-                _hairToggle.SetValue(d.ApplyToHair, false);
-                _browsLashesToggle.SetValue(d.ApplyToBrowsLashes, false);
-                _clothesToggle.SetValue(d.ApplyToClothes, false);
-                _accessoriesToggle.SetValue(d.ApplyToAccessories, false);
+                if (_chestRingsToggle != null) _chestRingsToggle.SetValue(d.GlowingChestRings, false);
+                if (_chestRingScaleSlider != null) _chestRingScaleSlider.SetValue(d.ChestRingScale, false);
+                if (_chestRingOffsetZSlider != null) _chestRingOffsetZSlider.SetValue(d.ChestRingOffsetZ, false);
 
-                _useAccentToggle.SetValue(d.UseAccentForGear, false);
-                _accentColor.SetValue(d.AccentColor, false);
-                _accentMetallicSlider.SetValue(d.AccentMetallic, false);
-                _accentSmoothnessSlider.SetValue(d.AccentSmoothness, false);
-                _accentEmissionSlider.SetValue(d.AccentEmission, false);
+                if (_faceToggle != null) _faceToggle.SetValue(d.ApplyToFace, false);
+                if (_bodyToggle != null) _bodyToggle.SetValue(d.ApplyToBody, false);
+                if (_hairToggle != null) _hairToggle.SetValue(d.ApplyToHair, false);
+                if (_browsLashesToggle != null) _browsLashesToggle.SetValue(d.ApplyToBrowsLashes, false);
+                if (_clothesToggle != null) _clothesToggle.SetValue(d.ApplyToClothes, false);
+                if (_accessoriesToggle != null) _accessoriesToggle.SetValue(d.ApplyToAccessories, false);
+
+                if (_useAccentToggle != null) _useAccentToggle.SetValue(d.UseAccentForGear, false);
+                if (_accentColor != null) _accentColor.SetValue(d.AccentColor, false);
+                if (_accentMetallicSlider != null) _accentMetallicSlider.SetValue(d.AccentMetallic, false);
+                if (_accentSmoothnessSlider != null) _accentSmoothnessSlider.SetValue(d.AccentSmoothness, false);
+                if (_accentEmissionSlider != null) _accentEmissionSlider.SetValue(d.AccentEmission, false);
             }
             finally
             {
@@ -553,6 +708,7 @@ namespace KK_MetalloidMaker
             _preserveOutlineToggle = null;
             _outlineColor = null;
             _glowingEyesToggle = null;
+            _useOrigEyeColorToggle = null;
             _eyeStyleDropdown = null;
             _eyeGlowColor = null;
             _eyeGlowIntensitySlider = null;
@@ -560,6 +716,13 @@ namespace KK_MetalloidMaker
             _chestRingsToggle = null;
             _chestRingScaleSlider = null;
             _chestRingOffsetZSlider = null;
+            _tfProgressSlider = null;
+            _tfDirectionDropdown = null;
+            _tfSoftnessSlider = null;
+            _tfSoftFadeToggle = null;
+            _tfSpeedSlider = null;
+            _tfDissolveClothesToggle = null;
+            _tfGlowEdgeToggle = null;
             _faceToggle = null;
             _bodyToggle = null;
             _hairToggle = null;

@@ -24,7 +24,7 @@ namespace KK_MetalloidMaker
     {
         public const string GUID = "com.metalloidmaker.koikatsu";
         public const string PluginName = "KK Metalloid Maker";
-        public const string Version = "2.0.1";
+        public const string Version = "2.3.6";
 
         internal static ManualLogSource Log;
         internal static ConfigEntry<KeyboardShortcut> StudioWindowHotkey;

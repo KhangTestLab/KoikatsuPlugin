@@ -102,6 +102,7 @@ namespace KK_MetalloidMaker
         private readonly Dictionary<int, RendererProbeSnapshot> _probeSnapshots = new Dictionary<int, RendererProbeSnapshot>();
         private readonly Dictionary<int, RendererVisibilitySnapshot> _visibilitySnapshots = new Dictionary<int, RendererVisibilitySnapshot>();
         private readonly MetalloidRingBuilder _ringBuilder = new MetalloidRingBuilder();
+        private readonly MetalloidTransitionEngine _transitionEngine = new MetalloidTransitionEngine();
 
         private GameObject _probeObj;
         private ReflectionProbe _probe;
@@ -111,6 +112,44 @@ namespace KK_MetalloidMaker
 
         private static Shader _standardPbrShader;
         private static Shader _standardSpecShader;
+
+        private static bool _bodyMaskMemberResolved;
+        private static System.Reflection.PropertyInfo _bodyMaskProp;
+        private static System.Reflection.FieldInfo _bodyMaskField;
+
+        /// <summary>
+        /// Reads ChaControl's texBodyAlphaMask via reflection because it is non-public in real Koikatu Assembly-CSharp.dll
+        /// (direct property access throws MethodAccessException at Mono JIT time!).
+        /// </summary>
+        internal static Texture GetBodyAlphaMaskSafe(ChaControl chaControl)
+        {
+            if (chaControl == null)
+                return null;
+
+            try
+            {
+                if (!_bodyMaskMemberResolved)
+                {
+                    _bodyMaskMemberResolved = true;
+                    System.Reflection.BindingFlags flags =
+                        System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.NonPublic;
+                    Type t = typeof(ChaControl);
+                    _bodyMaskProp = t.GetProperty("texBodyAlphaMask", flags);
+                    if (_bodyMaskProp == null)
+                        _bodyMaskField = t.GetField("texBodyAlphaMask", flags) ?? t.GetField("_texBodyAlphaMask", flags);
+                }
+
+                if (_bodyMaskProp != null)
+                    return _bodyMaskProp.GetValue(chaControl, null) as Texture;
+                if (_bodyMaskField != null)
+                    return _bodyMaskField.GetValue(chaControl) as Texture;
+            }
+            catch { }
+
+            return null;
+        }
 
         private static Shader GetStandardPbrShader()
         {
@@ -135,76 +174,138 @@ namespace KK_MetalloidMaker
 
             CleanupDestroyedSnapshots();
 
-            if (!data.Enabled)
+            if (!data.Enabled || data.TransformProgress <= 0.001f)
             {
                 RestoreAll();
                 return;
             }
 
+            float progress = Mathf.Clamp01(data.TransformProgress);
+            bool isPartial = (progress < 0.999f);
+
+            // When reaching full 100%, remove temporary dual-shell overlays for maximum crispness & speed
+            if (!isPartial)
+            {
+                _transitionEngine.DisposeAll();
+            }
+
             // Configure dedicated character-scoped Liquid-Chrome ReflectionProbe
             UpdateChromeProbe(chaControl, data);
 
-            // 1. Face (+ hide flat 2D nose shadow line & eyeshadow decal so the 3D chrome nose and eye sockets stay pure alloy)
-            ApplyToRenderer(chaControl.rendFace, data.ApplyToFace, data, false, false);
-            SetRendererHidden(chaControl.rendNose, data.ApplyToFace);
+            // 1. Face (+ mouth interior, teeth, tongue; only hide 2D nose/eyeshadow when face is fully metal)
+            ApplyToRenderer(chaControl, chaControl.rendFace, data.ApplyToFace, data, false, false, isPartial, false, false, true, false);
+            bool hideFaceDecals = data.ApplyToFace && (!isPartial || progress >= 0.85f);
+            SetRendererHidden(chaControl.rendNose, hideFaceDecals);
             if (chaControl.objHead != null)
             {
                 Renderer[] headRenderers = chaControl.objHead.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < headRenderers.Length; i++)
                 {
                     Renderer hr = headRenderers[i];
-                    if (hr == null || hr == chaControl.rendFace)
+                    if (hr == null || hr == chaControl.rendFace || hr == chaControl.rendNose ||
+                        hr == chaControl.rendEyebrow || hr == chaControl.rendEyelineUp || hr == chaControl.rendEyelineDown)
                         continue;
+                    if (hr.name != null && hr.name.StartsWith("KK_Metalloid_"))
+                        continue;
+                    if (IsInRendererArray(hr, chaControl.rendEye) || IsInRendererArray(hr, chaControl.rendEyeW))
+                        continue;
+
                     string hn = hr.name != null ? hr.name.ToLowerInvariant() : string.Empty;
                     if (hn.Contains("eyeshadow") || hn.Contains("noseline") || hn.Contains("nose"))
                     {
-                        SetRendererHidden(hr, data.ApplyToFace);
+                        SetRendererHidden(hr, hideFaceDecals);
+                    }
+                    else if (hn.Contains("tooth") || hn.Contains("teeth") || hn.Contains("tang") ||
+                             hn.Contains("tongue") || hn.Contains("mouth") || hn.Contains("oral") ||
+                             hn.Contains("kuchi") || hn.Contains("gum") || hn.Contains("head"))
+                    {
+                        // Mouth interior converts cleanly when progress reaches the mouth (~70%+) or at 100%
+                        bool mouthEnabled = data.ApplyToFace && (!isPartial || progress >= 0.70f);
+                        ApplyToRenderer(chaControl, hr, mouthEnabled, data, false, false, false, false, false, true, false);
                     }
                 }
             }
 
-            // 2. Body (+ fingernails / sub-meshes under objBody)
-            ApplyToRenderer(chaControl.rendBody, data.ApplyToBody, data, false, false);
+            // 2. Body (+ fingernails, tongue & sub-meshes under objBody)
+            // Respect Koikatsu's live texBodyAlphaMask when clothed so metallic skin never pokes through shirts/skirts!
+            bool checkBodyClothMask = (!data.DissolveClothesDuringTF || !isPartial) && HasWornClothes(chaControl);
+            ApplyToRenderer(chaControl, chaControl.rendBody, data.ApplyToBody, data, checkBodyClothMask, false, isPartial, false, false, false, false);
+            bool tongueEnabled = data.ApplyToFace && (!isPartial || progress >= 0.70f);
+            ApplyToRenderer(chaControl, chaControl.rendSimpleTongue, tongueEnabled, data, false, false, false, false, false, true, false);
             if (chaControl.objBody != null)
             {
                 Renderer[] bodyRenderers = chaControl.objBody.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < bodyRenderers.Length; i++)
                 {
                     Renderer r = bodyRenderers[i];
-                    if (r == null || r == chaControl.rendBody)
+                    if (r == null || r == chaControl.rendBody || r == chaControl.rendSimpleTongue)
                         continue;
                     if (r.name != null && r.name.StartsWith("KK_Metalloid_"))
                         continue;
                     string n = r.name != null ? r.name.ToLowerInvariant() : string.Empty;
-                    if (n.Contains("nail") || n.Contains("body") || n.Contains("nip") || n.Contains("limb"))
+                    if (n.Contains("tang") || n.Contains("tongue"))
                     {
-                        ApplyToRenderer(r, data.ApplyToBody, data, false, false);
+                        ApplyToRenderer(chaControl, r, tongueEnabled, data, false, false, false, false, false, true, false);
+                    }
+                    else if (n.Contains("nail") || n.Contains("body") || n.Contains("nip") || n.Contains("limb"))
+                    {
+                        ApplyToRenderer(chaControl, r, data.ApplyToBody, data, false, false, isPartial, false, false, false, false);
                     }
                 }
             }
 
-            // 3. Hair (smart alpha check prevents solid sculpted hair from disappearing)
-            ApplyToGameObjectArray(chaControl.objHair, data.ApplyToHair, data, true, false);
+            // 3. Hair
+            ApplyToGameObjectArray(chaControl, chaControl.objHair, data.ApplyToHair, data, true, false, isPartial, false, false, true);
 
-            // 4. Eyebrows, Eyelashes & Nose line
-            ApplyToBrowsAndLashes(chaControl, data);
+            // 4. Eyebrows & Eyelashes (keep native transparent shader, blend color smoothly during TF)
+            ApplyToBrowsAndLashes(chaControl, data, progress);
 
-            // 5. Eyes (Glowing Aqua-Cyan Metalloid Iris + Sclera)
-            ApplyToEyes(chaControl, data);
+            // 5. Eyes (Progressive per-eye conversion: Left eye converts first at ~45%, Right eye at ~75%!)
+            ApplyToEyes(chaControl, data, progress, isPartial);
 
-            // 6. Clothes
-            ApplyToGameObjectArray(chaControl.objClothes, data.ApplyToClothes, data, true, data.UseAccentForGear);
+            // 6. Clothes (either metalize, dissolve in jagged cyber-patches during TF, or leave untouched)
+            if (data.DissolveClothesDuringTF && !data.ApplyToClothes)
+            {
+                if (!isPartial)
+                {
+                    SetGameObjectArrayHidden(chaControl.objClothes, true);
+                }
+                else
+                {
+                    SetGameObjectArrayHidden(chaControl.objClothes, false);
+                    ApplyToGameObjectArray(chaControl, chaControl.objClothes, true, data, true, false, true, true, true, false);
+                }
+            }
+            else
+            {
+                SetGameObjectArrayHidden(chaControl.objClothes, false);
+                ApplyToGameObjectArray(chaControl, chaControl.objClothes, data.ApplyToClothes, data, true, data.UseAccentForGear, isPartial, true, false, false);
+            }
 
             // 7. Accessories
-            ApplyToGameObjectArray(chaControl.objAccessory, data.ApplyToAccessories, data, true, data.UseAccentForGear);
+            ApplyToGameObjectArray(chaControl, chaControl.objAccessory, data.ApplyToAccessories, data, true, data.UseAccentForGear, isPartial, false, false, false);
 
-            // 8. Signature Glowing Cyan Chest Rings
-            _ringBuilder.UpdateRings(chaControl, data);
+            // 8. Signature Glowing Cyan Chest Rings (auto-hide when chest is covered by a shirt or bra!)
+            bool chestCovered = IsChestCoveredByClothes(chaControl, data, progress, isPartial);
+            bool showRightRing = data.GlowingChestRings && !chestCovered && (!isPartial || progress >= 0.35f);
+            bool showLeftRing = data.GlowingChestRings && !chestCovered && (!isPartial || progress >= 0.65f);
+            _ringBuilder.UpdateRings(chaControl, data, showLeftRing, showRightRing);
+
+            if (isPartial)
+            {
+                _transitionEngine.UpdateRealTimeShells();
+            }
+        }
+
+        public void SyncOverlayShells()
+        {
+            _transitionEngine.UpdateRealTimeShells();
         }
 
         public void RestoreAll()
         {
             _ringBuilder.DestroyRings();
+            _transitionEngine.DisposeAll();
             DestroyChromeProbe();
             RestoreAllProbeAnchors();
             RestoreAllVisibility();
@@ -219,6 +320,71 @@ namespace KK_MetalloidMaker
                 }
             }
             _snapshots.Clear();
+        }
+
+        private static bool HasWornClothes(ChaControl chaControl)
+        {
+            if (chaControl == null || chaControl.objClothes == null)
+                return false;
+            for (int i = 0; i < chaControl.objClothes.Length; i++)
+            {
+                if (chaControl.objClothes[i] != null && chaControl.objClothes[i].activeInHierarchy)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsChestCoveredByClothes(ChaControl chaControl, MetalloidData data, float progress, bool isPartial)
+        {
+            if (chaControl == null || chaControl.objClothes == null)
+                return false;
+
+            // If clothes are actively dissolving away during TF, allow chest rings to show through
+            if (data.DissolveClothesDuringTF && (!isPartial || progress >= 0.35f))
+                return false;
+
+            // Check Top (slot 0) and Bra (slot 2): active AND state == 0 (fully worn/closed)
+            byte[] states = (chaControl.fileStatus != null) ? chaControl.fileStatus.clothesState : null;
+            int[] chestSlots = new int[] { 0, 2 };
+            for (int s = 0; s < chestSlots.Length; s++)
+            {
+                int slot = chestSlots[s];
+                if (slot < chaControl.objClothes.Length && chaControl.objClothes[slot] != null && chaControl.objClothes[slot].activeInHierarchy)
+                {
+                    if (states == null || slot >= states.Length || states[slot] == 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsInRendererArray(Renderer target, Renderer[] arr)
+        {
+            if (target == null || arr == null)
+                return false;
+            for (int i = 0; i < arr.Length; i++)
+            {
+                if (arr[i] == target)
+                    return true;
+            }
+            return false;
+        }
+
+        private void SetGameObjectArrayHidden(GameObject[] objs, bool hide)
+        {
+            if (objs == null)
+                return;
+            for (int i = 0; i < objs.Length; i++)
+            {
+                if (objs[i] == null) continue;
+                Renderer[] renderers = objs[i].GetComponentsInChildren<Renderer>(true);
+                for (int r = 0; r < renderers.Length; r++)
+                {
+                    if (renderers[r] != null && renderers[r].name != null && renderers[r].name.StartsWith("KK_Metalloid_"))
+                        continue;
+                    SetRendererHidden(renderers[r], hide);
+                }
+            }
         }
 
         private void SetRendererHidden(Renderer renderer, bool hide)
@@ -415,7 +581,17 @@ namespace KK_MetalloidMaker
             }
         }
 
-        private void ApplyToGameObjectArray(GameObject[] objs, bool enabled, MetalloidData data, bool checkAlphaCutout, bool useAccent)
+        private void ApplyToGameObjectArray(
+            ChaControl chaControl,
+            GameObject[] objs,
+            bool enabled,
+            MetalloidData data,
+            bool checkAlphaCutout,
+            bool useAccent,
+            bool isPartial,
+            bool isClothes,
+            bool dissolveClothes,
+            bool isHair)
         {
             if (objs == null)
                 return;
@@ -429,21 +605,23 @@ namespace KK_MetalloidMaker
                 Renderer[] renderers = go.GetComponentsInChildren<Renderer>(true);
                 for (int r = 0; r < renderers.Length; r++)
                 {
-                    ApplyToRenderer(renderers[r], enabled, data, checkAlphaCutout, useAccent);
+                    ApplyToRenderer(chaControl, renderers[r], enabled, data, checkAlphaCutout, useAccent, isPartial, isClothes, dissolveClothes, false, isHair);
                 }
             }
         }
 
-        private void ApplyToBrowsAndLashes(ChaControl chaControl, MetalloidData data)
+        private void ApplyToBrowsAndLashes(ChaControl chaControl, MetalloidData data, float progress)
         {
             // Keep Koikatsu's native transparent shader on eyebrows & eyelashes so their delicate alpha
-            // shapes never turn into opaque black quads — tint them directly into a matching metalloid tone.
+            // shapes never turn into opaque black quads — tint them smoothly into a matching metalloid tone.
             Renderer[] browLashRenderers = new Renderer[]
             {
                 chaControl.rendEyebrow,
                 chaControl.rendEyelineUp,
                 chaControl.rendEyelineDown
             };
+
+            float blend = Mathf.Clamp01((progress - 0.50f) / 0.45f);
 
             for (int i = 0; i < browLashRenderers.Length; i++)
             {
@@ -463,7 +641,7 @@ namespace KK_MetalloidMaker
                     if (mat == null)
                         continue;
 
-                    if (!data.ApplyToBrowsLashes)
+                    if (!data.ApplyToBrowsLashes || blend <= 0.001f)
                     {
                         RestoreByMaterial(mat);
                         continue;
@@ -479,13 +657,15 @@ namespace KK_MetalloidMaker
                     if (snap.HasMainTex && mat.HasProperty("_MainTex"))
                         mat.SetTexture("_MainTex", snap.MainTex);
 
-                    // Sleek metalloid-matching color (slightly deeper than base alloy so brows/lashes remain readable)
                     float alpha = snap.HasColor ? snap.Color.a : 1f;
-                    Color browCol = new Color(
+                    Color targetCol = new Color(
                         data.AlloyColor.r * 0.55f,
                         data.AlloyColor.g * 0.55f,
                         data.AlloyColor.b * 0.55f,
                         alpha);
+                    Color origCol = snap.HasColor ? snap.Color : Color.black;
+                    Color browCol = Color.Lerp(origCol, targetCol, blend);
+                    browCol.a = alpha;
 
                     if (mat.HasProperty("_Color"))
                         mat.SetColor("_Color", browCol);
@@ -497,9 +677,11 @@ namespace KK_MetalloidMaker
             }
         }
 
-        private void ApplyToEyes(ChaControl chaControl, MetalloidData data)
+        private void ApplyToEyes(ChaControl chaControl, MetalloidData data, float progress, bool isPartial)
         {
-            // 1. Iris renderers (rendEye)
+            // During gradual transformation, Left eye (index 0) converts first at ~45%,
+            // then Right eye (index 1) converts at ~75% — matching Image 2's dramatic asymmetric mid-TF look!
+            // 1. Iris renderers (rendEye: index 0 = Left, 1 = Right — preserves heterochromia!)
             if (chaControl.rendEye != null)
             {
                 for (int i = 0; i < chaControl.rendEye.Length; i++)
@@ -512,25 +694,35 @@ namespace KK_MetalloidMaker
                     if (mats == null)
                         continue;
 
+                    float eyeThreshold = (i == 0) ? 0.45f : 0.75f;
+                    bool thisEyeActive = data.GlowingEyes && (!isPartial || progress >= eyeThreshold);
+                    float eyePowerScale = 1.0f;
+                    if (isPartial && thisEyeActive)
+                    {
+                        eyePowerScale = Mathf.Lerp(0.45f, 1.0f, Mathf.Clamp01((progress - eyeThreshold) / 0.20f));
+                    }
+
+                    Color eyeColor = ResolveEyeGlowColor(chaControl, i, data);
+
                     for (int m = 0; m < mats.Length; m++)
                     {
                         Material mat = mats[m];
                         if (mat == null)
                             continue;
 
-                        if (!data.GlowingEyes)
+                        if (!thisEyeActive)
                         {
                             RestoreByMaterial(mat);
                             continue;
                         }
 
                         MaterialSnapshot snap = EnsureSnapshot(mat);
-                        ApplyGlowingEyeMaterial(mat, snap, data);
+                        ApplyGlowingEyeMaterial(mat, snap, data, eyeColor, eyePowerScale);
                     }
                 }
             }
 
-            // 2. Sclera / eye whites (rendEyeW)
+            // 2. Sclera / eye whites (rendEyeW: matches each eye's conversion threshold!)
             if (chaControl.rendEyeW != null)
             {
                 for (int i = 0; i < chaControl.rendEyeW.Length; i++)
@@ -543,7 +735,9 @@ namespace KK_MetalloidMaker
                     if (mats == null)
                         continue;
 
-                    bool modifySclera = (data.GlowingEyes || data.ApplyToFace) && data.EyeScleraMode != ScleraMode.KeepWhite;
+                    float eyeThreshold = (i == 0) ? 0.45f : 0.75f;
+                    bool thisScleraActive = (!isPartial || progress >= eyeThreshold);
+                    bool modifySclera = thisScleraActive && (data.GlowingEyes || data.ApplyToFace) && data.EyeScleraMode != ScleraMode.KeepWhite;
                     if (modifySclera)
                         BindRendererToProbe(r, data);
                     else
@@ -564,7 +758,6 @@ namespace KK_MetalloidMaker
                         MaterialSnapshot snap = EnsureSnapshot(mat);
                         if (data.EyeScleraMode == ScleraMode.DarkCyber)
                         {
-                            // Deep glossy black sclera matching Cobalt, Lead Beta, Copper Gamma, Gold Delta
                             Color darkMetal = new Color(0.03f, 0.04f, 0.05f, 1f);
                             ApplyMetallicToMaterial(mat, snap, data, darkMetal, 0.85f, 0.88f, 0f, false);
                         }
@@ -577,15 +770,61 @@ namespace KK_MetalloidMaker
             }
         }
 
-        private void ApplyToRenderer(Renderer renderer, bool enabled, MetalloidData data, bool checkAlphaCutout, bool useAccent)
+        /// <summary>
+        /// Resolves the glowing iris color for eyeIndex (0=Left, 1=Right).
+        /// When UseOriginalEyeColor is enabled, reads the character's true original pupil color
+        /// (preserving heterochromia!) and boosts luminance so even dark eyes glow vividly in their true hue.
+        /// </summary>
+        private static Color ResolveEyeGlowColor(ChaControl chaControl, int eyeIndex, MetalloidData data)
+        {
+            if (!data.UseOriginalEyeColor || chaControl == null || chaControl.chaFile == null ||
+                chaControl.chaFile.custom == null || chaControl.chaFile.custom.face == null ||
+                chaControl.chaFile.custom.face.pupil == null)
+            {
+                return data.EyeGlowColor;
+            }
+
+            ChaFileFace.PupilInfo[] pupils = chaControl.chaFile.custom.face.pupil;
+            if (pupils.Length == 0)
+                return data.EyeGlowColor;
+
+            int idx = Mathf.Clamp(eyeIndex, 0, pupils.Length - 1);
+            ChaFileFace.PupilInfo p = pupils[idx];
+            if (p == null)
+                return data.EyeGlowColor;
+
+            // Blend base and sub iris colors to capture the character's signature eye tint
+            Color raw = Color.Lerp(p.baseColor, p.subColor, 0.30f);
+            float h, s, v;
+            Color.RGBToHSV(raw, out h, out s, out v);
+
+            // Boost brightness for vivid HDR glow while preserving exact original hue (keep white/gray eyes neutral)
+            if (s > 0.08f)
+                s = Mathf.Clamp(Mathf.Max(s, 0.55f), 0f, 1f);
+            v = Mathf.Max(v, 0.96f);
+
+            Color boosted = Color.HSVToRGB(h, s, v);
+            boosted.a = 1f;
+            return boosted;
+        }
+
+        private void ApplyToRenderer(
+            ChaControl chaControl,
+            Renderer renderer,
+            bool enabled,
+            MetalloidData data,
+            bool checkAlphaCutout,
+            bool useAccent,
+            bool isPartial,
+            bool isClothes,
+            bool dissolveClothes,
+            bool isFace,
+            bool isHair)
         {
             if (renderer == null)
                 return;
-
-            if (enabled)
-                BindRendererToProbe(renderer, data);
-            else
-                RestoreRendererProbeAnchor(renderer);
+            if (renderer.name != null && renderer.name.StartsWith("KK_Metalloid_"))
+                return;
 
             Material[] mats = renderer.materials;
             if (mats == null)
@@ -596,21 +835,73 @@ namespace KK_MetalloidMaker
             float smoothness = useAccent ? data.AccentSmoothness : data.Smoothness;
             float emission = useAccent ? data.AccentEmission : data.AmbientFill;
 
+            if (!enabled)
+            {
+                _transitionEngine.RemoveShellForRenderer(renderer);
+                RestoreRendererProbeAnchor(renderer);
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] != null) RestoreByMaterial(mats[i]);
+                }
+                return;
+            }
+
+            if (isPartial)
+            {
+                if (isClothes && dissolveClothes)
+                {
+                    // Dissolve clothes directly in jagged matte patches (no chrome shell, no chrome probe)
+                    _transitionEngine.RemoveShellForRenderer(renderer);
+                    RestoreRendererProbeAnchor(renderer);
+                    for (int i = 0; i < mats.Length; i++)
+                    {
+                        Material mat = mats[i];
+                        if (mat == null) continue;
+                        MaterialSnapshot snap = EnsureSnapshot(mat);
+                        Color origTint = snap.HasColor ? snap.Color : Color.white;
+                        _transitionEngine.ApplyClothingDissolve(chaControl, renderer, mat, snap.MainTex, snap.AlphaMask, origTint, data);
+                    }
+                    return;
+                }
+
+                // Dual-Shell Mode:
+                // 1) Keep the underlying human mesh 100% untouched on Koikatsu's native matte anime shader!
+                RestoreRendererProbeAnchor(renderer);
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] != null) RestoreByMaterial(mats[i]);
+                }
+
+                // 2) Render ONLY the converted % patches as a real-time Sprites/Default Liquid-Chrome overlay!
+                _transitionEngine.UpdateChromeShell(
+                    chaControl, renderer, data,
+                    color, metallic, smoothness, emission,
+                    isFace, isHair, isClothes);
+                return;
+            }
+
+            // Full 100% Chrome Mode: remove overlay shell and apply crisp full chrome directly on mesh
+            _transitionEngine.RemoveShellForRenderer(renderer);
+            bool isBodyRenderer = (renderer == chaControl.rendBody);
+            Texture liveBodyMask = (isBodyRenderer && checkAlphaCutout) ? GetBodyAlphaMaskSafe(chaControl) : null;
+
             for (int i = 0; i < mats.Length; i++)
             {
                 Material mat = mats[i];
-                if (mat == null)
-                    continue;
-
-                if (!enabled)
-                {
-                    RestoreByMaterial(mat);
-                    continue;
-                }
-
+                if (mat == null) continue;
                 MaterialSnapshot snap = EnsureSnapshot(mat);
-                ApplyMetallicToMaterial(mat, snap, data, color, metallic, smoothness, emission, checkAlphaCutout);
+                if (isBodyRenderer && liveBodyMask != null)
+                {
+                    // Read live texBodyAlphaMask fresh (Koikatsu reuses the same texture instance when outfits change!)
+                    snap.AlphaMask = liveBodyMask;
+                }
+                else if (isBodyRenderer && !checkAlphaCutout)
+                {
+                    snap.AlphaMask = null;
+                }
+                ApplyMetallicToMaterial(mat, snap, data, color, metallic, smoothness, emission, checkAlphaCutout, isBodyRenderer && liveBodyMask != null);
             }
+            BindRendererToProbe(renderer, data);
         }
 
         private void ApplyMetallicToMaterial(
@@ -623,6 +914,20 @@ namespace KK_MetalloidMaker
             float ambientFill,
             bool checkAlphaCutout)
         {
+            ApplyMetallicToMaterial(mat, snap, data, alloyColor, metallic, smoothness, ambientFill, checkAlphaCutout, false);
+        }
+
+        private void ApplyMetallicToMaterial(
+            Material mat,
+            MaterialSnapshot snap,
+            MetalloidData data,
+            Color alloyColor,
+            float metallic,
+            float smoothness,
+            float ambientFill,
+            bool checkAlphaCutout,
+            bool isDynamicBodyMask)
+        {
             if (data.ShaderMode == MetalloidShaderMode.KoikatsuToonMetallic)
             {
                 if (snap.OriginalShader != null && mat.shader != snap.OriginalShader)
@@ -631,7 +936,7 @@ namespace KK_MetalloidMaker
                 }
 
                 bool dummyCutout;
-                ApplyStrippedOrOriginalTexture(mat, snap, data.StripOriginalTextures, checkAlphaCutout, out dummyCutout);
+                ApplyStrippedOrOriginalTexture(mat, snap, data.StripOriginalTextures, checkAlphaCutout, isDynamicBodyMask, out dummyCutout);
 
                 if (mat.HasProperty("_Color"))
                     mat.SetColor("_Color", alloyColor);
@@ -665,7 +970,7 @@ namespace KK_MetalloidMaker
             }
 
             bool needsCutout = false;
-            ApplyStrippedOrOriginalTexture(mat, snap, data.StripOriginalTextures, checkAlphaCutout, out needsCutout);
+            ApplyStrippedOrOriginalTexture(mat, snap, data.StripOriginalTextures, checkAlphaCutout, isDynamicBodyMask, out needsCutout);
 
             if (mat.HasProperty("_Color"))
             {
@@ -673,6 +978,13 @@ namespace KK_MetalloidMaker
                 baseCol.a = 1f;
                 mat.SetColor("_Color", baseCol);
             }
+
+            // Clear any progressive transition metallic/emission maps when switching to full chrome
+            mat.DisableKeyword("_METALLICGLOSSMAP");
+            if (mat.HasProperty("_MetallicGlossMap"))
+                mat.SetTexture("_MetallicGlossMap", null);
+            if (mat.HasProperty("_EmissionMap"))
+                mat.SetTexture("_EmissionMap", null);
 
             if (data.ShaderMode == MetalloidShaderMode.UnityStandardSpecular)
             {
@@ -707,59 +1019,55 @@ namespace KK_MetalloidMaker
             ConfigureStandardRenderMode(mat, needsCutout, 0.40f);
         }
 
-        private void ApplyGlowingEyeMaterial(Material mat, MaterialSnapshot snap, MetalloidData data)
+        private void ApplyGlowingEyeMaterial(Material mat, MaterialSnapshot snap, MetalloidData data, Color eyeColor, float powerScale)
         {
-            Shader std = GetStandardPbrShader();
-            if (std != null && mat.shader != std)
+            // Use Unity's always-included Sprites/Default for glowing eyes:
+            // 100% self-lit HDR glow + crisp alpha cutout without touching Standard shader!
+            Shader eyeShader = Shader.Find("Sprites/Default");
+            if (eyeShader == null)
+                eyeShader = GetStandardPbrShader();
+            if (eyeShader != null && mat.shader != eyeShader)
             {
-                mat.shader = std;
+                mat.shader = eyeShader;
             }
 
-            bool useCutout = false;
+            mat.DisableKeyword("_METALLICGLOSSMAP");
+            if (mat.HasProperty("_MetallicGlossMap"))
+                mat.SetTexture("_MetallicGlossMap", null);
+
             if (data.EyeStyle == MetalloidEyeStyle.KeepOriginalPattern)
             {
                 if (mat.HasProperty("_MainTex"))
                     mat.SetTexture("_MainTex", snap.MainTex);
-                AnalyzedTexture check = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask);
-                useCutout = check != null && check.HasMeaningfulAlpha;
             }
             else if (data.EyeStyle == MetalloidEyeStyle.GlowingCyberRing)
             {
                 AnalyzedTexture cyberTex = GetAnalyzedCyberEyeTexture(snap.MainTex, snap.AlphaMask);
                 if (mat.HasProperty("_MainTex"))
                     mat.SetTexture("_MainTex", cyberTex != null ? cyberTex.Texture : Texture2D.whiteTexture);
-                useCutout = cyberTex != null && cyberTex.HasMeaningfulAlpha;
             }
             else // SolidGlowingIris
             {
                 AnalyzedTexture solidTex = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask);
                 if (mat.HasProperty("_MainTex"))
                     mat.SetTexture("_MainTex", solidTex != null ? solidTex.Texture : Texture2D.whiteTexture);
-                useCutout = solidTex != null && solidTex.HasMeaningfulAlpha;
             }
 
+            Color hdrGlow = eyeColor * Mathf.Max(0.25f, data.EyeGlowIntensity * powerScale);
+            hdrGlow.a = 1f;
             if (mat.HasProperty("_Color"))
-                mat.SetColor("_Color", data.EyeGlowColor);
-            if (mat.HasProperty("_Metallic"))
-                mat.SetFloat("_Metallic", 0f);
-            if (mat.HasProperty("_Glossiness"))
-                mat.SetFloat("_Glossiness", 0.35f);
+                mat.SetColor("_Color", hdrGlow);
 
-            mat.EnableKeyword("_EMISSION");
+            // Also set Standard emission properties if fallback to Standard occurred
             if (mat.HasProperty("_EmissionColor"))
             {
-                Color hdrGlow = data.EyeGlowColor * Mathf.Max(0.2f, data.EyeGlowIntensity);
-                hdrGlow.a = 1f;
+                mat.EnableKeyword("_EMISSION");
                 mat.SetColor("_EmissionColor", hdrGlow);
             }
-
-            // Use emissive map equal to main texture so CyberRing inner detail also shows in emission!
             if (mat.HasProperty("_EmissionMap"))
             {
                 mat.SetTexture("_EmissionMap", mat.HasProperty("_MainTex") ? mat.GetTexture("_MainTex") : null);
             }
-
-            ConfigureStandardRenderMode(mat, useCutout, 0.25f);
         }
 
         private void ApplyStrippedOrOriginalTexture(
@@ -767,6 +1075,7 @@ namespace KK_MetalloidMaker
             MaterialSnapshot snap,
             bool strip,
             bool checkAlphaCutout,
+            bool isDynamicBodyMask,
             out bool needsCutout)
         {
             needsCutout = false;
@@ -776,9 +1085,9 @@ namespace KK_MetalloidMaker
             if (!strip)
             {
                 mat.SetTexture("_MainTex", snap.MainTex);
-                if (checkAlphaCutout && snap.MainTex != null)
+                if (checkAlphaCutout && (snap.MainTex != null || snap.AlphaMask != null))
                 {
-                    AnalyzedTexture check = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask);
+                    AnalyzedTexture check = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask, isDynamicBodyMask);
                     needsCutout = check != null && check.HasMeaningfulAlpha;
                 }
                 return;
@@ -786,7 +1095,7 @@ namespace KK_MetalloidMaker
 
             if (checkAlphaCutout && (snap.MainTex != null || snap.AlphaMask != null))
             {
-                AnalyzedTexture analyzed = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask);
+                AnalyzedTexture analyzed = GetAnalyzedWhiteTexture(snap.MainTex, snap.AlphaMask, isDynamicBodyMask);
                 if (analyzed != null && analyzed.HasMeaningfulAlpha)
                 {
                     mat.SetTexture("_MainTex", analyzed.Texture);
@@ -903,6 +1212,8 @@ namespace KK_MetalloidMaker
             if (snap.HasMainTex && mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", snap.MainTex);
             if (snap.HasAlphaMask && mat.HasProperty("_AlphaMask")) mat.SetTexture("_AlphaMask", snap.AlphaMask);
             if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", null);
+            if (mat.HasProperty("_MetallicGlossMap")) mat.SetTexture("_MetallicGlossMap", null);
+            mat.DisableKeyword("_METALLICGLOSSMAP");
             if (snap.HasColor && mat.HasProperty("_Color")) mat.SetColor("_Color", snap.Color);
             if (snap.HasColor2 && mat.HasProperty("_Color2")) mat.SetColor("_Color2", snap.Color2);
             if (snap.HasMetallic && mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", snap.Metallic);
@@ -958,12 +1269,17 @@ namespace KK_MetalloidMaker
         /// </summary>
         private static AnalyzedTexture GetAnalyzedWhiteTexture(Texture mainTex, Texture alphaMask)
         {
+            return GetAnalyzedWhiteTexture(mainTex, alphaMask, false);
+        }
+
+        private static AnalyzedTexture GetAnalyzedWhiteTexture(Texture mainTex, Texture alphaMask, bool bypassCache)
+        {
             int id1 = mainTex != null ? mainTex.GetInstanceID() : 0;
             int id2 = alphaMask != null ? alphaMask.GetInstanceID() : 0;
             string key = id1 + "_" + id2;
 
             AnalyzedTexture cached;
-            if (_whiteAlphaTexCache.TryGetValue(key, out cached) && cached != null && cached.Texture != null)
+            if (!bypassCache && _whiteAlphaTexCache.TryGetValue(key, out cached) && cached != null && cached.Texture != null)
             {
                 return cached;
             }
@@ -1020,6 +1336,7 @@ namespace KK_MetalloidMaker
                 if (hasMeaningfulAlpha)
                 {
                     finalTex = new Texture2D(w, h, TextureFormat.ARGB32, false);
+                    finalTex.name = "KK_Metalloid_WhiteAlpha_" + key;
                     finalTex.SetPixels32(outPx);
                     finalTex.Apply(false, true);
                 }
@@ -1033,6 +1350,14 @@ namespace KK_MetalloidMaker
                     Texture = finalTex,
                     HasMeaningfulAlpha = hasMeaningfulAlpha
                 };
+                if (bypassCache)
+                {
+                    AnalyzedTexture old;
+                    if (_whiteAlphaTexCache.TryGetValue(key, out old) && old != null && old.Texture != null && old.Texture != Texture2D.whiteTexture)
+                    {
+                        UnityEngine.Object.Destroy(old.Texture);
+                    }
+                }
                 _whiteAlphaTexCache[key] = res;
                 return res;
             }
@@ -1135,6 +1460,7 @@ namespace KK_MetalloidMaker
                 }
 
                 Texture2D tex = new Texture2D(size, size, TextureFormat.ARGB32, false);
+                tex.name = "KK_Metalloid_CyberEye_" + key;
                 tex.SetPixels32(outPx);
                 tex.Apply(false, true);
 

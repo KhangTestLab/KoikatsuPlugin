@@ -4,7 +4,7 @@
     <TargetFramework>net35</TargetFramework>
     <AssemblyName>KK_MetalloidMaker</AssemblyName>
     <RootNamespace>KK_MetalloidMaker</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.3.0</Version>
     <Description>BepInEx plugin for Koikatsu / Koikatsu Party to create Metalloid characters (TMSR / Metal Sun style) in Character Maker and CharaStudio.</Description>
     <LangVersion>3</LangVersion>
     <OutputPath>dist\</OutputPath>

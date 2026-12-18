@@ -61,6 +61,26 @@ namespace KK_MetalloidMaker
                     });
                 });
 
+            cat.AddControl(new CurrentStateCategorySlider(
+                "Transform Progress",
+                delegate(OCIChar c)
+                {
+                    MetalloidCharaController ctrl = GetController(c);
+                    return ctrl != null ? ctrl.Data.TransformProgress : 1.0f;
+                },
+                0f, 1f)).Value.Subscribe(delegate(float v)
+                {
+                    ForEachSelected(delegate(MetalloidCharaController ctrl)
+                    {
+                        if (Mathf.Abs(ctrl.Data.TransformProgress - v) < 0.0005f) return;
+                        ctrl.StopTransition();
+                        ctrl.Data.TransformProgress = v;
+                        if (v > 0.001f && !ctrl.Data.Enabled)
+                            ctrl.Data.Enabled = true;
+                        ctrl.ApplyNow();
+                    });
+                });
+
             cat.AddControl(new CurrentStateCategoryDropdown(
                 "Chrome Reflection",
                 MetalloidData.ReflectionStyleNames,
@@ -146,6 +166,22 @@ namespace KK_MetalloidMaker
                 });
 
             cat.AddControl(new CurrentStateCategorySwitch(
+                "Use Original Eye Color",
+                delegate(OCIChar c)
+                {
+                    MetalloidCharaController ctrl = GetController(c);
+                    return ctrl != null && ctrl.Data.UseOriginalEyeColor;
+                })).Value.Subscribe(delegate(bool v)
+                {
+                    ForEachSelected(delegate(MetalloidCharaController ctrl)
+                    {
+                        if (ctrl.Data.UseOriginalEyeColor == v) return;
+                        ctrl.Data.UseOriginalEyeColor = v;
+                        if (ctrl.Data.Enabled) ctrl.ApplyNow();
+                    });
+                });
+
+            cat.AddControl(new CurrentStateCategorySwitch(
                 "Glowing Cyan Rings",
                 delegate(OCIChar c)
                 {
@@ -193,7 +229,7 @@ namespace KK_MetalloidMaker
                 984721,
                 _windowRect,
                 DrawWindowContents,
-                "Metalloid Maker v2.0 Studio Editor");
+                "Metalloid Maker v2.3 Studio Editor");
 
             _windowRect.x = Mathf.Clamp(_windowRect.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
             _windowRect.y = Mathf.Clamp(_windowRect.y, 0f, Mathf.Max(0f, Screen.height - _windowRect.height));
@@ -243,19 +279,57 @@ namespace KK_MetalloidMaker
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
-            GUILayout.Label("--- Transformation Stage ---");
+            GUILayout.Label("--- Gradual Transformation (0% -> 100%) ---");
+            float nextProg = DrawSlider("TF Progress", d.TransformProgress, 0f, 1f, ref changed);
+            if (Mathf.Abs(nextProg - d.TransformProgress) > 0.0005f)
+            {
+                primary.StopTransition();
+                d.TransformProgress = nextProg;
+                if (nextProg > 0.001f) d.Enabled = true;
+            }
+            GUILayout.BeginHorizontal();
+            string playLabel = primary.IsPlayingTransition ? "Pause TF" : "Play TF";
+            if (GUILayout.Button(playLabel))
+            {
+                for (int i = 0; i < selected.Count; i++) selected[i].TogglePlayTransition();
+            }
+            if (GUILayout.Button("Reverse TF"))
+            {
+                for (int i = 0; i < selected.Count; i++) selected[i].StartPlayTransition(true);
+            }
+            if (GUILayout.Button("Mid 65%"))
+            {
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    selected[i].StopTransition();
+                    selected[i].Data.ApplyStageBodyOnlyMidTF();
+                    selected[i].ApplyNow();
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            int tfDir = GUILayout.SelectionGrid((int)d.TransitionDirection, new string[] { "Patches", "Asym 1079", "Bottom-Up", "Top-Down", "Core-Out" }, 3);
+            if (tfDir != (int)d.TransitionDirection)
+            {
+                d.TransitionDirection = (MetalloidTransitionDirection)tfDir;
+                changed = true;
+            }
+            d.TransformPlaySpeed = DrawSlider("Play Speed", d.TransformPlaySpeed, 0.05f, 1.0f, ref changed);
+            d.TransitionEdgeSoftness = DrawSlider("Edge Softness", d.TransitionEdgeSoftness, 0.02f, 0.35f, ref changed);
+            d.TransitionSoftFade = DrawToggle("Soft Feathered Edge (Fade)", d.TransitionSoftFade, ref changed);
+            d.DissolveClothesDuringTF = DrawToggle("Dissolve Clothes During TF (Jagged)", d.DissolveClothesDuringTF, ref changed);
+            d.GlowingTransitionEdge = DrawToggle("Glowing Nano-Edge on Frontier", d.GlowingTransitionEdge, ref changed);
+
+            GUILayout.Space(6f);
+            GUILayout.Label("--- Quick Stage ---");
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Full Metal"))
             {
-                for (int i = 0; i < selected.Count; i++) { selected[i].Data.ApplyStageFullMetalloid(); selected[i].ApplyNow(); }
-            }
-            if (GUILayout.Button("Body Only"))
-            {
-                for (int i = 0; i < selected.Count; i++) { selected[i].Data.ApplyStageBodyOnlyMidTF(); selected[i].ApplyNow(); }
+                for (int i = 0; i < selected.Count; i++) { selected[i].StopTransition(); selected[i].Data.ApplyStageFullMetalloid(); selected[i].ApplyNow(); }
             }
             if (GUILayout.Button("Eyes Only"))
             {
-                for (int i = 0; i < selected.Count; i++) { selected[i].Data.ApplyStageGlowingEyesOnly(); selected[i].ApplyNow(); }
+                for (int i = 0; i < selected.Count; i++) { selected[i].StopTransition(); selected[i].Data.ApplyStageGlowingEyesOnly(); selected[i].ApplyNow(); }
             }
             GUILayout.EndHorizontal();
 
@@ -295,6 +369,7 @@ namespace KK_MetalloidMaker
             GUILayout.Space(6f);
             GUILayout.Label("--- Glowing Eyes & Cyan Rings ---");
             d.GlowingEyes = DrawToggle("Glowing Eyes", d.GlowingEyes, ref changed);
+            d.UseOriginalEyeColor = DrawToggle("Use Original Character Eye Color (Glow)", d.UseOriginalEyeColor, ref changed);
             int eyeStyle = GUILayout.SelectionGrid((int)d.EyeStyle, new string[] { "Solid Glow", "Cyber Ring", "Original" }, 3);
             if (eyeStyle != (int)d.EyeStyle)
             {

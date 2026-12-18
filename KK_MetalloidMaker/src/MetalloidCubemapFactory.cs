@@ -106,7 +106,7 @@ namespace KK_MetalloidMaker
         /// create crisp gleaming highlight bands down limbs/breasts/hair and dark liquid-chrome silhouettes
         /// from any camera angle.
         /// </summary>
-        private static Color EvaluateStudioChrome(Vector3 d, bool brightStudio)
+        public static Color EvaluateStudioChrome(Vector3 d, bool brightStudio)
         {
             float baseDark = brightStudio ? 0.14f : 0.022f;
             float lum = baseDark;
